@@ -39,9 +39,14 @@ type HostWithSources struct {
 type VulnerabilityWithSource struct {
 	Vulnerability
 	SourceAttribution
-	Port        *int                  `json:"port,omitempty"`
-	ServiceInfo string                `json:"service_info,omitempty"`
-	Finding     *sirius.Vulnerability `json:"finding,omitempty"`
+	// EndpointProtocol and EndpointPort identify the observed endpoint within
+	// one source ("" and 0 for host-level or legacy observations). The same
+	// VID and source can appear once per endpoint.
+	EndpointProtocol string                `json:"endpoint_protocol"`
+	EndpointPort     int                   `json:"endpoint_port"`
+	Port             *int                  `json:"port,omitempty"`
+	ServiceInfo      string                `json:"service_info,omitempty"`
+	Finding          *sirius.Vulnerability `json:"finding,omitempty"`
 }
 
 // PortWithSource represents a port with its source attribution

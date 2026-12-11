@@ -75,6 +75,9 @@ type VulnerabilityRelation struct {
 	Port          *int
 	ServiceInfo   string
 	Notes         string
+	// Endpoint identity of this observation; zero values are host-level.
+	EndpointProtocol string
+	EndpointPort     int
 }
 
 // UpsertHost creates or updates a host and returns its ID

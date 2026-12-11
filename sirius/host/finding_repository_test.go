@@ -72,7 +72,8 @@ func findingFixture(t *testing.T) *HostRepository {
 		`CREATE TEMP TABLE vulnerabilities (id bigserial PRIMARY KEY, v_id text UNIQUE, title text, description text, risk_score double precision, created_at timestamp, updated_at timestamp, deleted_at timestamp) ON COMMIT DROP`,
 		`CREATE TEMP TABLE host_vulnerabilities (host_id bigint REFERENCES hosts(id), vulnerability_id bigint REFERENCES vulnerabilities(id), source text,
           source_version text, first_seen timestamp, last_seen timestamp, status text, confidence double precision DEFAULT 1.0, port int, service_info text, notes text, finding jsonb,
-          PRIMARY KEY(host_id,vulnerability_id,source)) ON COMMIT DROP`,
+          endpoint_port int NOT NULL DEFAULT 0, endpoint_protocol text NOT NULL DEFAULT '',
+          PRIMARY KEY(host_id,vulnerability_id,source,endpoint_port,endpoint_protocol)) ON COMMIT DROP`,
 		`INSERT INTO hosts (id,h_id,ip,hostname,os,os_version,agent_id,created_at,updated_at) VALUES
           (1,'a','192.0.2.1','','','',0,now(),now()),(2,'b','192.0.2.2','','','',0,now(),now())`,
 	} {
@@ -295,7 +296,7 @@ func TestFindingConcurrentIngestion(t *testing.T) {
 		`CREATE TABLE hosts(id bigint PRIMARY KEY, owner_subject_id text NOT NULL DEFAULT '', deleted_at timestamp)`,
 		`INSERT INTO hosts(id) VALUES(1),(2)`,
 		`CREATE TABLE vulnerabilities(id bigserial PRIMARY KEY,v_id text UNIQUE,title text,description text,risk_score double precision,created_at timestamp,updated_at timestamp,deleted_at timestamp)`,
-		`CREATE TABLE host_vulnerabilities(host_id bigint REFERENCES hosts(id),vulnerability_id bigint REFERENCES vulnerabilities(id),source text,source_version text,first_seen timestamp,last_seen timestamp,status text,confidence double precision,port int,service_info text,notes text,finding jsonb,PRIMARY KEY(host_id,vulnerability_id,source))`,
+		`CREATE TABLE host_vulnerabilities(host_id bigint REFERENCES hosts(id),vulnerability_id bigint REFERENCES vulnerabilities(id),source text,source_version text,first_seen timestamp,last_seen timestamp,status text,confidence double precision,port int,service_info text,notes text,finding jsonb,endpoint_port int NOT NULL DEFAULT 0,endpoint_protocol text NOT NULL DEFAULT '',PRIMARY KEY(host_id,vulnerability_id,source,endpoint_port,endpoint_protocol))`,
 	} {
 		if err := db.Exec(sql).Error; err != nil {
 			t.Fatal(err)

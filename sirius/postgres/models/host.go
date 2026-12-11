@@ -143,6 +143,10 @@ type HostVulnerability struct {
 	Status          string      `json:"status" gorm:"default:active"`                    // "active", "resolved", "false_positive"
 	Finding         FindingJSON `json:"finding,omitempty" gorm:"type:jsonb;-:migration"` // Full observation; nullable for legacy rows
 	Confidence      float64     `json:"confidence" gorm:"default:1.0"`                   // 0.0-1.0 confidence score
+	// Migration 013 owns the endpoint key columns. Port 0 with protocol '' is
+	// a host-level observation; otherwise one row per reported endpoint.
+	EndpointPort     int    `json:"endpoint_port" gorm:"-:migration"`
+	EndpointProtocol string `json:"endpoint_protocol" gorm:"-:migration"`
 	Port            *int        `json:"port,omitempty"`                                  // Specific port if applicable
 	ServiceInfo     string      `json:"service_info,omitempty"`                          // Service details
 	Notes           string      `json:"notes,omitempty"`                                 // Additional context

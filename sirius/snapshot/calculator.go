@@ -10,6 +10,12 @@ import (
 	"github.com/SiriusScan/go-api/sirius/store"
 )
 
+// activeSourceObservations keeps snapshot counts at one row per active
+// (host, vulnerability, source), as before migration 013 split a source's
+// observation across endpoints. It is aliased as host_vulnerabilities.
+const activeSourceObservations = `(SELECT DISTINCT host_id, vulnerability_id, source
+	FROM host_vulnerabilities WHERE status = 'active') AS host_vulnerabilities`
+
 // SnapshotCalculator handles the calculation and storage of vulnerability snapshots
 type SnapshotCalculator struct {
 	kvStore store.KVStore
@@ -52,8 +58,7 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 			SUM(CASE WHEN risk_score > 0 AND risk_score < 4 THEN 1 ELSE 0 END) as low,
 			SUM(CASE WHEN risk_score = 0 THEN 1 ELSE 0 END) as informational
 		`).
-		Joins("JOIN host_vulnerabilities ON vulnerabilities.id = host_vulnerabilities.vulnerability_id").
-		Where("host_vulnerabilities.status = ?", "active").
+		Joins("JOIN "+activeSourceObservations+" ON vulnerabilities.id = host_vulnerabilities.vulnerability_id").
 		Scan(&snapshot.Counts).Error
 
 	if err != nil {
@@ -84,9 +89,8 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 			SUM(CASE WHEN vulnerabilities.risk_score > 0 AND vulnerabilities.risk_score < 4 THEN 1 ELSE 0 END) as low,
 			SUM(CASE WHEN vulnerabilities.risk_score = 0 THEN 1 ELSE 0 END) as informational
 		`).
-		Joins("JOIN host_vulnerabilities ON host_vulnerabilities.host_id = hosts.id").
+		Joins("JOIN "+activeSourceObservations+" ON host_vulnerabilities.host_id = hosts.id").
 		Joins("JOIN vulnerabilities ON vulnerabilities.id = host_vulnerabilities.vulnerability_id").
-		Where("host_vulnerabilities.status = ?", "active").
 		Group("hosts.id, hosts.ip, hosts.hostname").
 		Having("COUNT(vulnerabilities.id) > 0").
 		Scan(&hostStats).Error
@@ -114,8 +118,7 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 	var totalHosts, hostsWithVulns int64
 	db.Table("hosts").Count(&totalHosts)
 	db.Table("hosts").
-		Joins("JOIN host_vulnerabilities ON host_vulnerabilities.host_id = hosts.id").
-		Where("host_vulnerabilities.status = ?", "active").
+		Joins("JOIN "+activeSourceObservations+" ON host_vulnerabilities.host_id = hosts.id").
 		Distinct("hosts.id").
 		Count(&hostsWithVulns)
 
