@@ -265,7 +265,7 @@ func (lc *LoggingClient) LogEvent(service, subcomponent, eventType, severity, ti
 	}
 
 	// Generate event ID
-	eventID := fmt.Sprintf("evt_%s_%d", time.Now().Format("20060102_150405"), time.Now().UnixNano()%1000000)
+	eventID := generateEventID()
 
 	entry := LogEntry{
 		ID:           lc.generateID(),
@@ -425,7 +425,7 @@ func (lc *LoggingClient) Close() error {
 // Private methods
 
 func (lc *LoggingClient) generateID() string {
-	return fmt.Sprintf("log_%s_%d", time.Now().Format("20060102_150405"), time.Now().UnixNano()%1000000)
+	return generateUniqueID("log")
 }
 
 func (lc *LoggingClient) bufferLog(entry LogEntry) {

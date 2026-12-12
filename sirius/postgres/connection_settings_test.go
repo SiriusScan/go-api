@@ -3,6 +3,8 @@ package postgres
 import (
 	"bytes"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,8 @@ func TestConnectionConfigPreservesLiteralCredentials(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("DB_PASSWORD", test.primary)
 			t.Setenv("POSTGRES_PASSWORD", test.fallback)
+			t.Setenv("DB_PASSWORD_FILE", "")
+			t.Setenv("POSTGRES_PASSWORD_FILE", "")
 
 			config, err := connectionSettingsFromEnv().pgxConfig()
 			if err != nil {
@@ -125,5 +129,123 @@ func TestConnectionConfigSanitizesStartupErrors(t *testing.T) {
 	err := connectionFailure(&pgconn.PgError{Code: "28P01", Message: fixture})
 	if !strings.Contains(err.Error(), "authentication") || strings.Contains(err.Error(), fixture) {
 		t.Fatal("authentication error did not return a sanitized authentication diagnostic")
+	}
+}
+
+func TestConnectionSettingsHonorsEnvWhenHostUnset(t *testing.T) {
+	t.Setenv("DB_HOST", "")
+	t.Setenv("POSTGRES_HOST", "")
+	t.Setenv("DB_PORT", "5439")
+	t.Setenv("POSTGRES_PORT", "5440")
+	t.Setenv("DB_NAME", "custom_sirius")
+	t.Setenv("POSTGRES_DB", "ignored_db")
+	t.Setenv("DB_USER", "custom_user")
+	t.Setenv("POSTGRES_USER", "ignored_user")
+	t.Setenv("DB_PASSWORD", "custom_pass")
+	t.Setenv("POSTGRES_PASSWORD", "ignored_pass")
+	t.Setenv("DB_PASSWORD_FILE", "")
+	t.Setenv("POSTGRES_PASSWORD_FILE", "")
+	t.Setenv("DB_SSLMODE", "require")
+	t.Setenv("POSTGRES_SSLMODE", "disable")
+
+	wantHost := "localhost"
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		wantHost = "sirius-postgres"
+	}
+
+	got := connectionSettingsFromEnv()
+	if got.host != wantHost {
+		t.Fatalf("host = %q, want %q", got.host, wantHost)
+	}
+	if got.port != "5439" || got.database != "custom_sirius" || got.user != "custom_user" ||
+		got.password != "custom_pass" || got.sslMode != "require" {
+		t.Fatalf("unexpected settings when host unset: %+v", got)
+	}
+}
+
+func TestConnectionSettingsPasswordFileFallback(t *testing.T) {
+	dir := t.TempDir()
+	dbSecretPath := filepath.Join(dir, "db_password")
+	pgSecretPath := filepath.Join(dir, "pg_password")
+	blankSecretPath := filepath.Join(dir, "blank_password")
+	missingPath := filepath.Join(dir, "does_not_exist")
+
+	if err := os.WriteFile(dbSecretPath, []byte("  db-file-secret \r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pgSecretPath, []byte("\tpg-file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blankSecretPath, []byte(" \t\r\n "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name         string
+		dbPass       string
+		pgPass       string
+		dbPassFile   string
+		pgPassFile   string
+		wantPassword string
+	}{
+		{
+			name:         "DB_PASSWORD wins over files",
+			dbPass:       "env-db-pass",
+			dbPassFile:   dbSecretPath,
+			pgPassFile:   pgSecretPath,
+			wantPassword: "env-db-pass",
+		},
+		{
+			name:         "POSTGRES_PASSWORD wins over files",
+			pgPass:       "env-pg-pass",
+			dbPassFile:   dbSecretPath,
+			pgPassFile:   pgSecretPath,
+			wantPassword: "env-pg-pass",
+		},
+		{
+			name:         "DB_PASSWORD_FILE read and trimmed",
+			dbPassFile:   dbSecretPath,
+			pgPassFile:   pgSecretPath,
+			wantPassword: "db-file-secret",
+		},
+		{
+			name:         "POSTGRES_PASSWORD_FILE fallback when DB_PASSWORD_FILE unset",
+			pgPassFile:   pgSecretPath,
+			wantPassword: "pg-file-secret",
+		},
+		{
+			name:         "missing DB_PASSWORD_FILE falls back to POSTGRES_PASSWORD_FILE",
+			dbPassFile:   missingPath,
+			pgPassFile:   pgSecretPath,
+			wantPassword: "pg-file-secret",
+		},
+		{
+			name:         "blank DB_PASSWORD_FILE falls back to POSTGRES_PASSWORD_FILE",
+			dbPassFile:   blankSecretPath,
+			pgPassFile:   pgSecretPath,
+			wantPassword: "pg-file-secret",
+		},
+		{
+			name:         "missing and blank files fall back to default",
+			dbPassFile:   missingPath,
+			pgPassFile:   blankSecretPath,
+			wantPassword: "postgres",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DB_HOST", "")
+			t.Setenv("POSTGRES_HOST", "")
+			t.Setenv("DB_PASSWORD", tc.dbPass)
+			t.Setenv("POSTGRES_PASSWORD", tc.pgPass)
+			t.Setenv("DB_PASSWORD_FILE", tc.dbPassFile)
+			t.Setenv("POSTGRES_PASSWORD_FILE", tc.pgPassFile)
+
+			got := connectionSettingsFromEnv()
+			if got.password != tc.wantPassword {
+				t.Fatalf("password = %q, want %q", got.password, tc.wantPassword)
+			}
+		})
 	}
 }

@@ -2,9 +2,13 @@ package snapshot
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/SiriusScan/go-api/sirius/store"
+	pgdriver "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestVulnerabilitySnapshotSerialization(t *testing.T) {
@@ -112,3 +116,99 @@ func TestHostVulnerabilityStatStructure(t *testing.T) {
 	t.Log("\n✅ HostVulnerabilityStat structure test passed")
 }
 
+func TestSnapshotQueriesMatchAggregationInvariants(t *testing.T) {
+	db, err := gorm.Open(pgdriver.Open("host=127.0.0.1 port=1 dbname=unused sslmode=disable"), &gorm.Config{
+		DryRun:               true,
+		DisableAutomaticPing: true,
+		Logger:               logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	findingQueries := []struct {
+		name              string
+		query             func(*gorm.DB) *gorm.DB
+		requireCoalesce   bool
+		additionalClauses []string
+	}{
+		{
+			name:            "global counts",
+			query:           globalVulnerabilityCountsQuery,
+			requireCoalesce: true,
+			additionalClauses: []string{
+				selectedFindingRiskSQL,
+				"COUNT(*) as total",
+			},
+		},
+		{
+			name:            "per-host stats",
+			query:           perHostVulnerabilityStatsQuery,
+			requireCoalesce: true,
+			additionalClauses: []string{
+				selectedFindingRiskSQL,
+				"hosts.ip as host_ip",
+				"GROUP BY hosts.id, hosts.ip, hosts.hostname",
+				"HAVING COUNT(*) > 0",
+			},
+		},
+		{
+			name:            "hosts with vulnerabilities",
+			query:           hostsWithVulnerabilitiesQuery,
+			requireCoalesce: false,
+			additionalClauses: []string{
+				"COUNT(DISTINCT hosts.id)",
+			},
+		},
+	}
+
+	for _, tc := range findingQueries {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt := tc.query(db).Scan(&[]map[string]interface{}{}).Statement
+			sql := stmt.SQL.String()
+			for _, required := range []string{
+				"SELECT DISTINCT ON (host_id, vulnerability_id) host_id, vulnerability_id, finding",
+				"status = $1",
+				`ORDER BY host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE "C" ASC`,
+				"hosts.deleted_at IS NULL",
+				"hosts.owner_subject_id = ''",
+				"vulnerabilities.deleted_at IS NULL",
+			} {
+				if !strings.Contains(sql, required) {
+					t.Errorf("query missing %q:\n%s", required, sql)
+				}
+			}
+			for _, extra := range tc.additionalClauses {
+				if !strings.Contains(sql, extra) {
+					t.Errorf("query missing %q:\n%s", extra, sql)
+				}
+			}
+			if len(stmt.Vars) == 0 || stmt.Vars[0] != "active" {
+				t.Fatalf("query must bind active status as first parameter: %v", stmt.Vars)
+			}
+			if tc.requireCoalesce {
+				upper := strings.ToUpper(sql)
+				if strings.Count(upper, "SUM(") != strings.Count(upper, "COALESCE(SUM(") {
+					t.Errorf("all SUM aggregations must be wrapped in COALESCE(..., 0):\n%s", sql)
+				}
+				if strings.Contains(upper, "SUM(DISTINCT") {
+					t.Errorf("equal risk scores must not be deduplicated with SUM(DISTINCT):\n%s", sql)
+				}
+			}
+		})
+	}
+
+	t.Run("total hosts", func(t *testing.T) {
+		var total int64
+		stmt := totalHostsQuery(db).Count(&total).Statement
+		sql := stmt.SQL.String()
+		for _, required := range []string{
+			"hosts.deleted_at IS NULL",
+			"hosts.owner_subject_id = ''",
+		} {
+			if !strings.Contains(sql, required) {
+				t.Errorf("total hosts query missing %q:\n%s", required, sql)
+			}
+		}
+	})
+}
