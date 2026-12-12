@@ -8,7 +8,7 @@ import "gorm.io/gorm"
 const selectedFindingRiskSQL = "COALESCE(CASE WHEN findings.finding IS NOT NULL THEN COALESCE((findings.finding->>'riskScore')::double precision, 0) ELSE vulnerabilities.risk_score END, 0)"
 
 // currentVulnerabilityFindings returns one row per active (host, vulnerability),
-// regardless of how many scanners reported it. A finding remains current while
+// regardless of how many scanners or endpoints reported it. A finding remains current while
 // any source is active; resolved/false-positive sources and deleted records do
 // not contribute. Deduplicate identities before aggregating, never risk scores:
 // distinct vulnerabilities can legitimately have identical scores.
@@ -19,7 +19,7 @@ func currentVulnerabilityFindings(db *gorm.DB) *gorm.DB {
 		Where("status = ?", "active").
 		// Match preferVulnerabilityObservation exactly, including Go's bytewise
 		// source tie-break instead of the database's locale-dependent collation.
-		Order("host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE \"C\" ASC")
+		Order("host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE \"C\" ASC, endpoint_port ASC, endpoint_protocol COLLATE \"C\" ASC")
 
 	return db.Table("hosts").
 		Joins("JOIN (?) AS findings ON findings.host_id = hosts.id", findings).

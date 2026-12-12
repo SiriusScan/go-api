@@ -36,8 +36,8 @@ func TestMigrationsAreOrderedAndUnique(t *testing.T) {
 	if ms[0].Version != "001_baseline" {
 		t.Fatalf("first migration must be 001_baseline, got %s", ms[0].Version)
 	}
-	if ms[len(ms)-1].Version != "012_scan_history_journal" {
-		t.Fatalf("last migration must be 012_scan_history_journal, got %s", ms[len(ms)-1].Version)
+	if ms[len(ms)-1].Version != "013_host_vulnerability_endpoint" {
+		t.Fatalf("last migration must be 013_host_vulnerability_endpoint, got %s", ms[len(ms)-1].Version)
 	}
 }
 

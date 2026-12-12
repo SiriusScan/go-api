@@ -169,7 +169,7 @@ func TestSnapshotQueriesMatchAggregationInvariants(t *testing.T) {
 			for _, required := range []string{
 				"SELECT DISTINCT ON (host_id, vulnerability_id) host_id, vulnerability_id, finding",
 				"status = $1",
-				`ORDER BY host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE "C" ASC`,
+				`ORDER BY host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE "C" ASC, endpoint_port ASC, endpoint_protocol COLLATE "C" ASC`,
 				"hosts.deleted_at IS NULL",
 				"hosts.owner_subject_id = ''",
 				"vulnerabilities.deleted_at IS NULL",

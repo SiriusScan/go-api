@@ -69,7 +69,7 @@ func portFixture(t *testing.T) *HostRepository {
 		`CREATE TEMP TABLE vulnerabilities (id bigint, v_id text, title text, description text, risk_score double precision,
 		 created_at timestamp, updated_at timestamp, deleted_at timestamp) ON COMMIT DROP`,
 		`CREATE TEMP TABLE host_vulnerabilities (host_id bigint, vulnerability_id bigint, source text, source_version text,
-		 first_seen timestamp, last_seen timestamp, status text, confidence double precision, port int, service_info text, notes text, finding jsonb) ON COMMIT DROP`,
+		 first_seen timestamp, last_seen timestamp, status text, confidence double precision, port int, service_info text, notes text, finding jsonb, endpoint_port int NOT NULL DEFAULT 0, endpoint_protocol text NOT NULL DEFAULT '') ON COMMIT DROP`,
 		`INSERT INTO hosts (id,h_id,ip,hostname,os,os_version,agent_id,created_at,updated_at) VALUES
 		 (1,'a','192.0.2.1','','','',0,now(),now()), (2,'b','192.0.2.2','','','',0,now(),now())`,
 	} {

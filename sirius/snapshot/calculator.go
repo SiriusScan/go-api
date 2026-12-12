@@ -24,7 +24,7 @@ func currentVulnerabilityFindings(db *gorm.DB) *gorm.DB {
 		Table("host_vulnerabilities").
 		Select("DISTINCT ON (host_id, vulnerability_id) host_id, vulnerability_id, finding").
 		Where("status = ?", "active").
-		Order("host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE \"C\" ASC")
+		Order("host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE \"C\" ASC, endpoint_port ASC, endpoint_protocol COLLATE \"C\" ASC")
 
 	return db.Session(&gorm.Session{NewDB: true}).
 		Table("hosts").

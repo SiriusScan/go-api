@@ -76,6 +76,23 @@ func GetHostWithSources(ip string) (models.HostWithSources, error) {
 	return result, nil
 }
 
+// sourceObservationsSQL collapses endpoint observations (migration 013) to one
+// row per (host, vulnerability, source), the identity these source summaries
+// had before. The most recently confirmed endpoint supplies the attribution,
+// as the last overwrite did; first_seen stays the earliest across endpoints.
+// Status filtering happens first: a source is active while any endpoint is.
+func sourceObservationsSQL(activeOnly bool) string {
+	where := ""
+	if activeOnly {
+		where = "WHERE status = 'active'"
+	}
+	return `(SELECT DISTINCT ON (host_id, vulnerability_id, source) host_id, vulnerability_id, source,
+		source_version, last_seen, status, confidence, notes,
+		MIN(first_seen) OVER (PARTITION BY host_id, vulnerability_id, source) AS first_seen
+		FROM host_vulnerabilities ` + where + `
+		ORDER BY host_id, vulnerability_id, source, last_seen DESC NULLS LAST, endpoint_port, endpoint_protocol COLLATE "C")`
+}
+
 // GetVulnerabilityHistory gets the source history for a specific vulnerability on a host
 func GetVulnerabilityHistory(hostID uint, vulnID uint) ([]models.SourceAttribution, error) {
 	db := postgres.GetDB()
@@ -84,11 +101,11 @@ func GetVulnerabilityHistory(hostID uint, vulnID uint) ([]models.SourceAttributi
 	}
 	var history []models.SourceAttribution
 
-	err := db.Table("host_vulnerabilities hv").
+	err := db.Table(sourceObservationsSQL(false)+" AS hv").
 		Select("hv.source, hv.source_version, hv.first_seen, hv.last_seen, hv.status, hv.confidence, hv.notes").
 		Joins("JOIN hosts h ON h.id = hv.host_id").
 		Where("hv.host_id = ? AND hv.vulnerability_id = ? AND h.owner_subject_id = ? AND h.deleted_at IS NULL", hostID, vulnID, "").
-		Order("first_seen ASC").
+		Order("first_seen ASC, hv.source").
 		Scan(&history).Error
 
 	return history, err
@@ -109,8 +126,8 @@ func GetSourceCoverageStats() ([]models.SourceCoverageStats, error) {
 			COUNT(DISTINCT vulnerability_id) as vulns_found,
 			MAX(last_seen) as last_scan_time,
 			AVG(confidence) as average_confidence
-		FROM host_vulnerabilities 
-		WHERE status = 'active' AND host_id IN (SELECT id FROM hosts WHERE owner_subject_id = '' AND deleted_at IS NULL)
+		FROM ` + sourceObservationsSQL(true) + ` AS hv
+		WHERE host_id IN (SELECT id FROM hosts WHERE owner_subject_id = '' AND deleted_at IS NULL)
 		GROUP BY source
 		UNION ALL
 		SELECT 
@@ -137,7 +154,7 @@ func GetVulnerabilitySources(vulnID string) ([]models.VulnerabilitySourceInfo, e
 	}
 	var sources []models.VulnerabilitySourceInfo
 
-	err := db.Table("host_vulnerabilities hv").
+	err := db.Table(sourceObservationsSQL(true)+" AS hv").
 		Select(`hv.source, hv.source_version, 
 				COUNT(DISTINCT hv.host_id) as affected_hosts,
 				MIN(hv.first_seen) as first_detected,
@@ -146,7 +163,7 @@ func GetVulnerabilitySources(vulnID string) ([]models.VulnerabilitySourceInfo, e
 				COUNT(*) as total_reports`).
 		Joins("JOIN vulnerabilities v ON hv.vulnerability_id = v.id").
 		Joins("JOIN hosts h ON hv.host_id = h.id AND h.deleted_at IS NULL AND h.owner_subject_id = ''").
-		Where("v.v_id = ? AND hv.status = 'active'", vulnID).
+		Where("v.v_id = ?", vulnID).
 		Group("hv.source, hv.source_version").
 		Order("first_detected ASC").
 		Scan(&sources).Error
