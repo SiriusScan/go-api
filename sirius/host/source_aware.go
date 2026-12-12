@@ -22,6 +22,9 @@ func AddHostWithSource(host sirius.Host, source models.ScanSource) error {
 func GetHostWithSources(ip string) (models.HostWithSources, error) {
 	db := postgres.GetDB()
 	var result models.HostWithSources
+	if db == nil {
+		return result, fmt.Errorf("database connection not initialized")
+	}
 
 	// Get the host
 	err := db.Where("ip = ? AND owner_subject_id = ?", ip, "").First(&result.Host).Error
@@ -93,6 +96,9 @@ func sourceObservationsSQL(activeOnly bool) string {
 // GetVulnerabilityHistory gets the source history for a specific vulnerability on a host
 func GetVulnerabilityHistory(hostID uint, vulnID uint) ([]models.SourceAttribution, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
 	var history []models.SourceAttribution
 
 	err := db.Table(sourceObservationsSQL(false)+" AS hv").
@@ -108,6 +114,9 @@ func GetVulnerabilityHistory(hostID uint, vulnID uint) ([]models.SourceAttributi
 // GetSourceCoverageStats gets statistics about scan source coverage
 func GetSourceCoverageStats() ([]models.SourceCoverageStats, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
 	var stats []models.SourceCoverageStats
 
 	err := db.Raw(`
@@ -140,6 +149,9 @@ func GetSourceCoverageStats() ([]models.SourceCoverageStats, error) {
 // GetVulnerabilitySources gets all sources that have reported a specific vulnerability
 func GetVulnerabilitySources(vulnID string) ([]models.VulnerabilitySourceInfo, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
 	var sources []models.VulnerabilitySourceInfo
 
 	err := db.Table(sourceObservationsSQL(true)+" AS hv").

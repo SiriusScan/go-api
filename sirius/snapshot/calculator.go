@@ -8,13 +8,69 @@ import (
 
 	"github.com/SiriusScan/go-api/sirius/postgres"
 	"github.com/SiriusScan/go-api/sirius/store"
+	"gorm.io/gorm"
 )
 
-// activeSourceObservations keeps snapshot counts at one row per active
-// (host, vulnerability, source), as before migration 013 split a source's
-// observation across endpoints. It is aliased as host_vulnerabilities.
-const activeSourceObservations = `(SELECT DISTINCT host_id, vulnerability_id, source
-	FROM host_vulnerabilities WHERE status = 'active') AS host_vulnerabilities`
+// selectedFindingRiskSQL matches sirius/host/aggregation.go: a present finding
+// snapshot supplies its own riskScore (omitted encodes zero), while legacy rows
+// without a snapshot fall back to the shared vulnerability catalog risk_score.
+const selectedFindingRiskSQL = "COALESCE(CASE WHEN findings.finding IS NOT NULL THEN COALESCE((findings.finding->>'riskScore')::double precision, 0) ELSE vulnerabilities.risk_score END, 0)"
+
+// currentVulnerabilityFindings returns one row per active (host, vulnerability)
+// across non-deleted global hosts and non-deleted vulnerabilities, matching
+// sirius/host/aggregation.go semantics.
+func currentVulnerabilityFindings(db *gorm.DB) *gorm.DB {
+	findings := db.Session(&gorm.Session{NewDB: true}).
+		Table("host_vulnerabilities").
+		Select("DISTINCT ON (host_id, vulnerability_id) host_id, vulnerability_id, finding").
+		Where("status = ?", "active").
+		Order("host_id, vulnerability_id, COALESCE(confidence, 0) DESC, last_seen DESC NULLS LAST, source COLLATE \"C\" ASC, endpoint_port ASC, endpoint_protocol COLLATE \"C\" ASC")
+
+	return db.Session(&gorm.Session{NewDB: true}).
+		Table("hosts").
+		Joins("JOIN (?) AS findings ON findings.host_id = hosts.id", findings).
+		Joins("JOIN vulnerabilities ON vulnerabilities.id = findings.vulnerability_id").
+		Where("hosts.deleted_at IS NULL AND hosts.owner_subject_id = '' AND vulnerabilities.deleted_at IS NULL")
+}
+
+func globalVulnerabilityCountsQuery(db *gorm.DB) *gorm.DB {
+	return currentVulnerabilityFindings(db).
+		Select(`
+			COUNT(*) as total,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 9 THEN 1 ELSE 0 END), 0) as critical,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 7 AND ` + selectedFindingRiskSQL + ` < 9 THEN 1 ELSE 0 END), 0) as high,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 4 AND ` + selectedFindingRiskSQL + ` < 7 THEN 1 ELSE 0 END), 0) as medium,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` > 0 AND ` + selectedFindingRiskSQL + ` < 4 THEN 1 ELSE 0 END), 0) as low,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` = 0 THEN 1 ELSE 0 END), 0) as informational
+		`)
+}
+
+func perHostVulnerabilityStatsQuery(db *gorm.DB) *gorm.DB {
+	return currentVulnerabilityFindings(db).
+		Select(`
+			hosts.ip as host_ip,
+			hosts.hostname,
+			COUNT(*) as total,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 9 THEN 1 ELSE 0 END), 0) as critical,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 7 AND ` + selectedFindingRiskSQL + ` < 9 THEN 1 ELSE 0 END), 0) as high,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` >= 4 AND ` + selectedFindingRiskSQL + ` < 7 THEN 1 ELSE 0 END), 0) as medium,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` > 0 AND ` + selectedFindingRiskSQL + ` < 4 THEN 1 ELSE 0 END), 0) as low,
+			COALESCE(SUM(CASE WHEN ` + selectedFindingRiskSQL + ` = 0 THEN 1 ELSE 0 END), 0) as informational
+		`).
+		Group("hosts.id, hosts.ip, hosts.hostname").
+		Having("COUNT(*) > 0")
+}
+
+func totalHostsQuery(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).
+		Table("hosts").
+		Where("hosts.deleted_at IS NULL AND hosts.owner_subject_id = ''")
+}
+
+func hostsWithVulnerabilitiesQuery(db *gorm.DB) *gorm.DB {
+	return currentVulnerabilityFindings(db).
+		Select("COUNT(DISTINCT hosts.id)")
+}
 
 // SnapshotCalculator handles the calculation and storage of vulnerability snapshots
 type SnapshotCalculator struct {
@@ -48,24 +104,12 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 		Timestamp:  now,
 	}
 
-	// Query 1: Global vulnerability counts by severity
-	err := db.Table("vulnerabilities").
-		Select(`
-			COUNT(*) as total,
-			SUM(CASE WHEN risk_score >= 9 THEN 1 ELSE 0 END) as critical,
-			SUM(CASE WHEN risk_score >= 7 AND risk_score < 9 THEN 1 ELSE 0 END) as high,
-			SUM(CASE WHEN risk_score >= 4 AND risk_score < 7 THEN 1 ELSE 0 END) as medium,
-			SUM(CASE WHEN risk_score > 0 AND risk_score < 4 THEN 1 ELSE 0 END) as low,
-			SUM(CASE WHEN risk_score = 0 THEN 1 ELSE 0 END) as informational
-		`).
-		Joins("JOIN "+activeSourceObservations+" ON vulnerabilities.id = host_vulnerabilities.vulnerability_id").
-		Scan(&snapshot.Counts).Error
-
-	if err != nil {
+	// Query 1: Global vulnerability counts by severity (deduplicated per host+vulnerability)
+	if err := globalVulnerabilityCountsQuery(db).Scan(&snapshot.Counts).Error; err != nil {
 		return nil, fmt.Errorf("failed to calculate global counts: %w", err)
 	}
 
-	// Query 2: Per-host vulnerability breakdown
+	// Query 2: Per-host vulnerability breakdown (deduplicated per host+vulnerability)
 	type hostStat struct {
 		HostIP        string
 		Hostname      string
@@ -78,24 +122,7 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 	}
 
 	var hostStats []hostStat
-	err = db.Table("hosts").
-		Select(`
-			hosts.ip as host_ip,
-			hosts.hostname,
-			COUNT(vulnerabilities.id) as total,
-			SUM(CASE WHEN vulnerabilities.risk_score >= 9 THEN 1 ELSE 0 END) as critical,
-			SUM(CASE WHEN vulnerabilities.risk_score >= 7 AND vulnerabilities.risk_score < 9 THEN 1 ELSE 0 END) as high,
-			SUM(CASE WHEN vulnerabilities.risk_score >= 4 AND vulnerabilities.risk_score < 7 THEN 1 ELSE 0 END) as medium,
-			SUM(CASE WHEN vulnerabilities.risk_score > 0 AND vulnerabilities.risk_score < 4 THEN 1 ELSE 0 END) as low,
-			SUM(CASE WHEN vulnerabilities.risk_score = 0 THEN 1 ELSE 0 END) as informational
-		`).
-		Joins("JOIN "+activeSourceObservations+" ON host_vulnerabilities.host_id = hosts.id").
-		Joins("JOIN vulnerabilities ON vulnerabilities.id = host_vulnerabilities.vulnerability_id").
-		Group("hosts.id, hosts.ip, hosts.hostname").
-		Having("COUNT(vulnerabilities.id) > 0").
-		Scan(&hostStats).Error
-
-	if err != nil {
+	if err := perHostVulnerabilityStatsQuery(db).Scan(&hostStats).Error; err != nil {
 		return nil, fmt.Errorf("failed to calculate per-host stats: %w", err)
 	}
 
@@ -116,11 +143,12 @@ func (sc *SnapshotCalculator) CalculateSnapshot(snapshotID string) (*store.Vulne
 
 	// Query 3: Metadata
 	var totalHosts, hostsWithVulns int64
-	db.Table("hosts").Count(&totalHosts)
-	db.Table("hosts").
-		Joins("JOIN "+activeSourceObservations+" ON host_vulnerabilities.host_id = hosts.id").
-		Distinct("hosts.id").
-		Count(&hostsWithVulns)
+	if err := totalHostsQuery(db).Count(&totalHosts).Error; err != nil {
+		return nil, fmt.Errorf("failed to count total hosts: %w", err)
+	}
+	if err := hostsWithVulnerabilitiesQuery(db).Scan(&hostsWithVulns).Error; err != nil {
+		return nil, fmt.Errorf("failed to count hosts with vulnerabilities: %w", err)
+	}
 
 	var scanCoveragePercent float64
 	if totalHosts > 0 {
@@ -148,4 +176,3 @@ func (sc *SnapshotCalculator) SaveSnapshot(ctx context.Context, snapshot *store.
 
 	return sc.kvStore.SetValue(ctx, key, string(data))
 }
-

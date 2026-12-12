@@ -73,6 +73,9 @@ type HostRiskStats struct {
 // GetHostRiskStatistics returns aggregated risk statistics for vulnerabilities on a given host identified by its IP.
 func GetHostRiskStatistics(ip string) (HostRiskStats, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return HostRiskStats{}, fmt.Errorf("database connection not initialized")
+	}
 
 	var stats HostRiskStats
 	err := hostRiskStatisticsQuery(db, ip).Scan(&stats).Error
@@ -101,6 +104,9 @@ func GetHostRiskStatistics(ip string) (HostRiskStats, error) {
 // GetHostVulnerabilitySeverityCounts retrieves vulnerability severity counts for a host identified by its IP.
 func GetHostVulnerabilitySeverityCounts(ip string) (HostVulnerabilitySeverityCounts, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return HostVulnerabilitySeverityCounts{}, fmt.Errorf("database connection not initialized")
+	}
 
 	var severityCounts HostVulnerabilitySeverityCounts
 	err := hostSeverityCountsQuery(db, ip).Scan(&severityCounts).Error
@@ -124,6 +130,9 @@ type VulnerabilitySummary struct {
 // GetAllVulnerabilities host/vulnerabilities SDK
 func GetAllVulnerabilities() ([]VulnerabilitySummary, error) {
 	db := postgres.GetDB()
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
 
 	rows := make([]VulnerabilitySummary, 0)
 	if err := vulnerabilitySummariesQuery(db).Scan(&rows).Error; err != nil {
@@ -154,6 +163,9 @@ func DeleteHost(ip string) error {
 	// fmt.Printf("Deleting host %s from database\n", ip)
 
 	db := postgres.GetDB()
+	if db == nil {
+		return fmt.Errorf("database connection not initialized")
+	}
 
 	// Start a transaction with proper cleanup
 	tx := db.Begin()
