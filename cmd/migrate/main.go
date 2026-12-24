@@ -171,10 +171,7 @@ func isTransientStartupError(err error) bool {
 			"53300": // too_many_connections
 			return true
 		}
-		if strings.HasPrefix(pgErr.Code, "08") {
-			return true
-		}
-		return false
+		return strings.HasPrefix(pgErr.Code, "08")
 	}
 
 	if errors.Is(err, driver.ErrBadConn) ||
