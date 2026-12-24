@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "started_at": "2026-12-24T10:00:00Z",
+  "completed_at": "2026-12-24T10:00:12.250Z",
+  "sent_at": "2026-12-24T10:00:14Z",
+  "clean_checks": [
+    { "id": "template:SSH-001", "revision": "sha256:50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c", "context": "agent:web-01;uid:0;env:4be1a0c2d3e4f506", "port": 0, "protocol": "" },
+    { "id": "nse:smb2-security-mode", "revision": "sha256:50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c", "context": "smb:445", "port": 0, "protocol": "" }
+  ],
+  "legacy": { "agent_id": "web-01", "findings": ["CWE-250"] }
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://siriusscan.github.io/contracts/report/v1/coverage.schema.json",
+  "title": "Coverage of a host report",
+  "description": "Which checks came back clean. The rules are in docs/finding-resolution.md.",
+  "type": "object",
+  "required": ["version", "started_at", "completed_at", "sent_at", "clean_checks"],
+  "properties": {
+    "version": { "const": 1 },
+    "started_at": { "type": "string", "format": "date-time" },
+    "completed_at": { "type": "string", "format": "date-time" },
+    "sent_at": { "type": "string", "format": "date-time" },
+    "clean_checks": { "type": "array", "maxItems": 5000, "items": { "$ref": "#/$defs/clean_check" } },
+    "legacy": {
+      "type": "object",
+      "required": ["findings"],
+      "properties": {
+        "agent_id": { "$ref": "#/$defs/name" },
+        "findings": { "type": "array", "maxItems": 5000, "items": { "$ref": "#/$defs/name" } }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^\\S(.*\\S)?$" },
+    "revision": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "check": {
+      "description": "metadata.check of a finding",
+      "type": "object",
+      "required": ["id", "revision", "context"],
+      "properties": {
+        "id": { "$ref": "#/$defs/name" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "context": { "$ref": "#/$defs/name" }
+      }
+    },
+    "clean_check": {
+      "allOf": [{ "$ref": "#/$defs/check" }],
+      "required": ["port", "protocol"],
+      "properties": {
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "protocol": { "enum": ["", "tcp", "udp", "sctp"] }
+      },
+      "if": { "properties": { "port": { "const": 0 } } },
+      "then": { "properties": { "protocol": { "const": "" } } },
+      "else": { "properties": { "protocol": { "enum": ["tcp", "udp", "sctp"] } } }
+    }
+  }
+}
