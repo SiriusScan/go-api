@@ -84,6 +84,7 @@ A partial or failed run resolves nothing. The reporter sends its findings, if
 any, without `coverage` when
 
 - the scan was cancelled;
+- the agent ran under `--scan-id` and cannot confirm the coordinator's final status;
 - it ran only selected templates (`--template`, `--template-id`, `--directory` or
   `--templates`), even if each of them was clean;
 - discovery failed or the loaded templates do not cover the complete synced manifest;
@@ -258,7 +259,8 @@ has an assertion in the same context and one of these is true:
   `clear_after` if the assertion was cleared by the same revision. A cleared
   assertion never suppresses a detection from another revision.
 
-Different revisions detected at the same instant leave an unattributed assertion.
+Different standing revisions without a provable order leave an unattributed
+assertion, including simultaneous detections and reports without coverage.
 
 In every other case the finding counts. A late report from another clock may then
 reopen a finding until a later clean run, but a new detection is not taken for an

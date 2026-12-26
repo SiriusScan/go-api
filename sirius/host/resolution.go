@@ -132,14 +132,18 @@ func (s checkState) withFinding(found assertion, now time.Time, coverage *Covera
 	}
 
 	old := checks[at]
+	if old.Standing && old.Revision != found.Revision &&
+		(coverage == nil || old.ClearAfter.After(limit) || old.DetectedAt.After(limit) ||
+			(!found.DetectedAt.After(old.clearBound(*found.ClockOffset)) && !old.covers(found))) {
+		// Neither revision is known to supersede the other. Neither clean
+		// result, on its own, can then be trusted to clear this observation.
+		return s.withFinding(assertion{Kind: kindUnattributed}, now, coverage)
+	}
 	switch {
 	case old.DetectedAt.After(limit) || old.ClearAfter.After(limit):
 		// A clock was wrong when this was written, so its times prove nothing.
 		found.DetectedAt, found.ClearAfter, found.ClockOffset = now, limit, nil
 	case coverage == nil:
-	case old.Standing && old.Revision != found.Revision && old.DetectedAt.Equal(found.DetectedAt):
-		// Conflicting revisions at the same instant cannot supersede one another.
-		return s.withFinding(assertion{Kind: kindUnattributed}, now, coverage)
 	case found.Kind != kindUnattributed && old.covers(found):
 		// Different unattributed findings share one entry, so none is a retry.
 		return s, true
@@ -173,7 +177,7 @@ func (a assertion) covers(found assertion) bool {
 		return false
 	}
 	if a.Standing {
-		return !found.DetectedAt.After(a.DetectedAt)
+		return found.DetectedAt.Before(a.DetectedAt)
 	}
 	return sameRevision && found.DetectedAt.Before(a.ClearAfter)
 }
