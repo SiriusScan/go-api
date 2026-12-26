@@ -103,8 +103,8 @@ storing it, that
 - this scan is the current one;
 - it is neither cancelled, being cancelled nor failed, as a whole and in its agent part.
 
-If that cannot be read, the field stays. A scan that is cancelled after its report
-was stored changes nothing any more: the check had finished before.
+If that cannot be read, the field stays. A scan that is cancelled after this
+confirmation changes nothing any more: its clean checks had finished before.
 
 ### When a check is clean
 
@@ -433,6 +433,14 @@ stored as they always have been, with one exception: they no longer change a
 - If a clock is moved by at most five seconds between two runs, a detection and a
   clean run within those seconds can be put in the wrong order. The next run
   reports the problem again.
+- A cancellation counts from the moment it is recorded in the scan state. The UI
+  and the API send the stop command first and record it right after, so a report
+  that arrives in between can still resolve what it checked.
+- If the server's own clock jumps by minutes between two reports, or two runs with
+  different template revisions overlap, the order of a detection and a clean run
+  can be wrong until the next run.
+- A file that is edited while the agent reads it can look safe before the edit is
+  finished. The next run reports the problem again if it sees one.
 - A template author who writes a wrong `clean_regex` is believed.
 
 ## Known gaps, all on the safe side
