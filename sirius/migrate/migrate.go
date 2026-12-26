@@ -46,6 +46,7 @@ func Migrations() []Migration {
 		{Version: "011_host_port_service", Name: "Host and source scoped port service metadata", Apply: apply011},
 		{Version: "012_scan_history_journal", Name: "Ordered live scan history by host", Apply: apply012},
 		{Version: "013_host_vulnerability_endpoint", Name: "Endpoint scoped vulnerability observations", Apply: apply013},
+		{Version: "014_finding_resolution", Name: "Resolve and reopen vulnerability observations", Apply: apply014},
 	}
 }
 

@@ -17,7 +17,7 @@ func TestPublishedVersionsMatchContracts(t *testing.T) {
 	if err := json.Unmarshal(data, &versions); err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]string{"resource_scope": scope.Version, "message_envelope": SpecVersion, "scan_job": ScanJobSchemaVersion, "scan_control": ScanControlSchemaVersion, "core_schema_latest": "011_host_port_service"} {
+	for key, want := range map[string]string{"resource_scope": scope.Version, "message_envelope": SpecVersion, "scan_job": ScanJobSchemaVersion, "scan_control": ScanControlSchemaVersion, "core_schema_latest": "014_finding_resolution"} {
 		if versions[key] != want {
 			t.Fatalf("%s = %q, want %q", key, versions[key], want)
 		}

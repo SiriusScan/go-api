@@ -147,9 +147,12 @@ type HostVulnerability struct {
 	// a host-level observation; otherwise one row per reported endpoint.
 	EndpointPort     int    `json:"endpoint_port" gorm:"-:migration"`
 	EndpointProtocol string `json:"endpoint_protocol" gorm:"-:migration"`
-	Port            *int        `json:"port,omitempty"`                                  // Specific port if applicable
-	ServiceInfo     string      `json:"service_info,omitempty"`                          // Service details
-	Notes           string      `json:"notes,omitempty"`                                 // Additional context
+	// Migration 014 owns these. Status says whether the finding is resolved now.
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty" gorm:"-:migration"`
+	ReopenedAt  *time.Time `json:"reopened_at,omitempty" gorm:"-:migration"`
+	Port        *int       `json:"port,omitempty"`         // Specific port if applicable
+	ServiceInfo string     `json:"service_info,omitempty"` // Service details
+	Notes       string     `json:"notes,omitempty"`        // Additional context
 }
 
 type Agent struct {
