@@ -11,6 +11,10 @@
     "completed_at": { "type": "string", "format": "date-time" },
     "sent_at": { "type": "string", "format": "date-time" },
     "clean_checks": { "type": "array", "maxItems": 5000, "items": { "$ref": "#/$defs/clean_check" } },
+    "scan_id": {
+      "description": "The coordinated scan the report belongs to. The receiver removes it once it has confirmed that scan.",
+      "$ref": "#/$defs/name"
+    },
     "legacy": {
       "type": "object",
       "required": ["findings"],

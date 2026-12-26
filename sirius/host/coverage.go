@@ -24,6 +24,9 @@ var (
 	ErrInvalidCoverage = errors.New("invalid report coverage")
 	// ErrCoverageVersion means the coverage has a version this SDK does not know.
 	ErrCoverageVersion = errors.New("unknown report coverage version")
+	// ErrCoverageScan means nobody has confirmed the coordinated scan that the
+	// coverage names. The receiver of a report does that and removes scan_id.
+	ErrCoverageScan = errors.New("unconfirmed scan in report coverage")
 )
 
 var revisionPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -61,7 +64,7 @@ type LegacyCoverage struct {
 // CoverageResult says what the store did with the coverage of a report.
 type CoverageResult struct {
 	Status string `json:"status"`           // applied, ignored or absent
-	Reason string `json:"reason,omitempty"` // invalid, version or clock
+	Reason string `json:"reason,omitempty"` // invalid, version, scan or clock
 }
 
 // DecodeCoverage reads and validates coverage. Missing coverage is nil. Times
@@ -81,6 +84,17 @@ func DecodeCoverage(raw json.RawMessage) (*Coverage, error) {
 	}
 	if *header.Version != coverageVersion {
 		return nil, fmt.Errorf("%w: %d", ErrCoverageVersion, *header.Version)
+	}
+	// Any scan_id, even an unusable one: the store cannot know whether that scan
+	// was cancelled or failed.
+	var scan struct {
+		ID optionalJSON `json:"scan_id"`
+	}
+	if err := json.Unmarshal(raw, &scan); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidCoverage, err)
+	}
+	if scan.ID {
+		return nil, ErrCoverageScan
 	}
 	// Pointers tell a missing field from its zero value: a clean check without a
 	// port must not pass for a statement about the host itself.
@@ -140,12 +154,22 @@ func DecodeCoverage(raw json.RawMessage) (*Coverage, error) {
 	return coverage, nil
 }
 
+// optionalJSON is true if the field is there, whatever its value.
+type optionalJSON bool
+
+func (o *optionalJSON) UnmarshalJSON([]byte) error {
+	*o = true
+	return nil
+}
+
 // acceptCoverage returns the coverage the store may use, or nil and the reason.
 func acceptCoverage(raw json.RawMessage, now time.Time) (*Coverage, CoverageResult) {
 	coverage, err := DecodeCoverage(raw)
 	switch {
 	case errors.Is(err, ErrCoverageVersion):
 		return nil, CoverageResult{Status: "ignored", Reason: "version"}
+	case errors.Is(err, ErrCoverageScan):
+		return nil, CoverageResult{Status: "ignored", Reason: "scan"}
 	case err != nil:
 		return nil, CoverageResult{Status: "ignored", Reason: "invalid"}
 	case coverage == nil:

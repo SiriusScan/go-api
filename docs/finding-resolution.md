@@ -64,6 +64,7 @@ complete.
 | `completed_at` | After the last one ended. |
 | `sent_at` | Immediately before this send attempt. A retry sets it again and changes nothing else. |
 | `clean_checks` | Every check that gave an explicit negative, with its endpoint. May be empty. |
+| `scan_id` | The coordinated scan (`--scan-id`) the report belongs to. See "Coordinated scans". Optional. |
 | `legacy` | Only for findings stored before this contract. See "Older findings". Optional. |
 
 All three times come from the reporter's own clock. Before each send attempt the
@@ -80,18 +81,30 @@ Each finding names the check that produced it, in its own metadata:
 A reporter that supports this contract sends a report whenever it has at least
 one finding **or** at least one clean check. A clean host is news.
 
-A partial or failed run resolves nothing. The reporter sends its findings, if
-any, without `coverage` when
+The reporter sends its findings, if any, without `coverage` when
 
 - the scan was cancelled;
-- the agent ran under `--scan-id` and cannot confirm the coordinator's final status;
 - it ran only selected templates (`--template`, `--template-id`, `--directory` or
-  `--templates`), even if each of them was clean;
-- discovery failed or the loaded templates do not cover the complete synced manifest;
-- a worker or applicable step failed, timed out or lost its result.
+  `--templates`), even if each of them was clean.
 
-Platform-inapplicable steps do not count as errors and cannot prove a fix.
-When the reporter cannot distinguish inapplicability from failure it sends no `coverage`.
+Otherwise each check speaks for itself. A check that failed, timed out, was
+incomplete or lost its result is not clean, and does not stop the others: a host
+without Docker has no Docker configuration to read, and that says nothing about
+its SSH server. Older findings need more than one clean check; see there.
+
+### Coordinated scans
+
+An agent that runs for a coordinated scan cannot know whether somebody cancelled
+that scan meanwhile. It names the scan in `scan_id`. **The store never uses
+coverage that has a `scan_id`**, whatever its value (reason `scan`). Whoever
+receives the report removes the field only after confirming, immediately before
+storing it, that
+
+- this scan is the current one;
+- it is neither cancelled, being cancelled nor failed, as a whole and in its agent part.
+
+If that cannot be read, the field stays. A scan that is cancelled after its report
+was stored changes nothing any more: the check had finished before.
 
 ### When a check is clean
 
@@ -342,6 +355,7 @@ every template. So for the agent all of these must hold too:
 
 - every template that can report the ID has only `file_content` steps with an
   absolute path, and `SIRIUS_TEMPLATE_SCAN_ROOT` is not set;
+- no template that can report the ID failed, was incomplete or lost its result;
 - the run used every template, not `--template`, `--template-id` or `--directory`,
   and every template file loaded;
 - the server's last manifest, stored as received, is not empty, has exactly as
@@ -378,7 +392,7 @@ The result says what happened, and the HTTP API returns it:
 "coverage": { "status": "absent" }
 ```
 
-Reasons are `invalid`, `version` and `clock`. Reports without `coverage` are
+Reasons are `invalid`, `version`, `scan` and `clock`. Reports without `coverage` are
 stored as they always have been, with one exception: they no longer change a
 `false_positive` status.
 
@@ -393,7 +407,7 @@ stored as they always have been, with one exception: they no longer change a
 | 5. Empty complete report | Resolves what its `clean_checks` cover, and nothing else |
 | 6. Detected again | `active` again, same `first_seen` |
 | 7. Failed transaction | Nothing changes |
-| 8. Partial report | Checks that did not run clean change nothing |
+| 8. Partial report | Checks that did not run clean change nothing. A scan of selected templates resolves nothing |
 | 9. Scoped report | Global findings are not affected |
 
 ## What can still go wrong
@@ -430,6 +444,7 @@ These findings stay active although the cause may be gone:
 - templates without `clean_regex`, and those that search files or compare hashes;
 - `version_cmd` templates whose command is not an absolute path;
 - everything while only selected templates are run;
+- the coordinated scan failed elsewhere, or another scan started, before the report was stored;
 - findings from before the upgrade, unless their templates only read fixed files;
 - the setting, file or program was removed instead of being set to the safe value;
 - the check was deleted, or changed what it detects, before it ran clean;
