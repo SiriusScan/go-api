@@ -2,10 +2,12 @@ package host
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/SiriusScan/go-api/sirius"
 	"github.com/SiriusScan/go-api/sirius/postgres"
 	"github.com/SiriusScan/go-api/sirius/postgres/models"
+	"gorm.io/gorm"
 )
 
 // AddHostWithSource atomically persists one source-attributed report.
@@ -80,17 +82,20 @@ func GetHostWithSources(ip string) (models.HostWithSources, error) {
 // row per (host, vulnerability, source), the identity these source summaries
 // had before. The most recently confirmed endpoint supplies the attribution,
 // as the last overwrite did; first_seen stays the earliest across endpoints.
-// Status filtering happens first: a source is active while any endpoint is.
+// Status filtering happens first. Without it active goes before false_positive
+// and that before resolved: a source is active while any endpoint is.
 func sourceObservationsSQL(activeOnly bool) string {
 	where := ""
 	if activeOnly {
 		where = "WHERE status = 'active'"
 	}
 	return `(SELECT DISTINCT ON (host_id, vulnerability_id, source) host_id, vulnerability_id, source,
-		source_version, last_seen, status, confidence, notes,
+		source_version, last_seen, status, resolved_at, reopened_at, confidence, notes,
 		MIN(first_seen) OVER (PARTITION BY host_id, vulnerability_id, source) AS first_seen
 		FROM host_vulnerabilities ` + where + `
-		ORDER BY host_id, vulnerability_id, source, last_seen DESC NULLS LAST, endpoint_port, endpoint_protocol COLLATE "C")`
+		ORDER BY host_id, vulnerability_id, source,
+			CASE status WHEN 'active' THEN 0 WHEN 'false_positive' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END,
+			last_seen DESC NULLS LAST, endpoint_port, endpoint_protocol COLLATE "C")`
 }
 
 // GetVulnerabilityHistory gets the source history for a specific vulnerability on a host
@@ -102,7 +107,7 @@ func GetVulnerabilityHistory(hostID uint, vulnID uint) ([]models.SourceAttributi
 	var history []models.SourceAttribution
 
 	err := db.Table(sourceObservationsSQL(false)+" AS hv").
-		Select("hv.source, hv.source_version, hv.first_seen, hv.last_seen, hv.status, hv.confidence, hv.notes").
+		Select("hv.source, hv.source_version, hv.first_seen, hv.last_seen, hv.status, hv.resolved_at, hv.reopened_at, hv.confidence, hv.notes").
 		Joins("JOIN hosts h ON h.id = hv.host_id").
 		Where("hv.host_id = ? AND hv.vulnerability_id = ? AND h.owner_subject_id = ? AND h.deleted_at IS NULL", hostID, vulnID, "").
 		Order("first_seen ASC, hv.source").
@@ -169,6 +174,47 @@ func GetVulnerabilitySources(vulnID string) ([]models.VulnerabilitySourceInfo, e
 		Scan(&sources).Error
 
 	return sources, err
+}
+
+// VulnerabilityHost is one stored observation of a vulnerability on a host.
+type VulnerabilityHost struct {
+	IP               string     `json:"ip"`
+	Hostname         string     `json:"hostname"`
+	OS               string     `json:"os"`
+	Source           string     `json:"source"`
+	SourceVersion    string     `json:"source_version"`
+	Status           string     `json:"status"`
+	Confidence       float64    `json:"confidence"`
+	FirstSeen        time.Time  `json:"first_seen"`
+	LastSeen         time.Time  `json:"last_seen"`
+	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
+	ReopenedAt       *time.Time `json:"reopened_at,omitempty"`
+	EndpointPort     int        `json:"endpoint_port"`
+	EndpointProtocol string     `json:"endpoint_protocol"`
+}
+
+// GetVulnerabilityHosts lists every observation of a vulnerability on global
+// hosts, whatever its status.
+func GetVulnerabilityHosts(vid string) ([]VulnerabilityHost, error) {
+	db := postgres.GetDB()
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
+	hosts := []VulnerabilityHost{}
+	err := vulnerabilityHostsQuery(db, vid).Scan(&hosts).Error
+	return hosts, err
+}
+
+// vulnerabilityHostsQuery has the filters of currentVulnerabilityFindings
+// except for the status.
+func vulnerabilityHostsQuery(db *gorm.DB, vid string) *gorm.DB {
+	return db.Table("host_vulnerabilities AS hv").
+		Select(`hosts.ip, hosts.hostname, hosts.os, hv.source, hv.source_version, hv.status, hv.confidence, hv.first_seen,
+			hv.last_seen, hv.resolved_at, hv.reopened_at, hv.endpoint_port, hv.endpoint_protocol`).
+		Joins("JOIN hosts ON hosts.id = hv.host_id").
+		Joins("JOIN vulnerabilities ON vulnerabilities.id = hv.vulnerability_id").
+		Where("UPPER(vulnerabilities.v_id) = UPPER(?) AND hosts.deleted_at IS NULL AND hosts.owner_subject_id = '' AND vulnerabilities.deleted_at IS NULL", vid).
+		Order(`hosts.ip COLLATE "C", hv.source COLLATE "C", hv.endpoint_port, hv.endpoint_protocol COLLATE "C", hosts.id`)
 }
 
 // DetermineSourceFromContext attempts to determine scan source from various context clues

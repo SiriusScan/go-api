@@ -71,6 +71,8 @@ type VulnerabilityRelation struct {
 	FirstSeen     time.Time
 	LastSeen      time.Time
 	Status        string
+	ResolvedAt    *time.Time
+	ReopenedAt    *time.Time
 	Confidence    float64
 	Port          *int
 	ServiceInfo   string

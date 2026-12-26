@@ -80,7 +80,17 @@ Each finding names the check that produced it, in its own metadata:
 A reporter that supports this contract sends a report whenever it has at least
 one finding **or** at least one clean check. A clean host is news.
 
-A cancelled scan sends its findings, if any, without `coverage`.
+A partial or failed run resolves nothing. The reporter sends its findings, if
+any, without `coverage` when
+
+- the scan was cancelled;
+- it ran only selected templates (`--template`, `--template-id`, `--directory` or
+  `--templates`), even if each of them was clean;
+- discovery failed or the loaded templates do not cover the complete synced manifest;
+- a worker or applicable step failed, timed out or lost its result.
+
+Platform-inapplicable steps do not count as errors and cannot prove a fix.
+When the reporter cannot distinguish inapplicability from failure it sends no `coverage`.
 
 ### When a check is clean
 
@@ -101,10 +111,11 @@ the end of a complete evaluation. An empty error is not that marker.
 ### Agent templates
 
 - **ID**: `template:<template id>`.
+- **Host**: `host.hid` must agree with the agent ID before the first semicolon in the check context.
 - **Revision**: SHA-256 of the canonical JSON of the finding ID and the detection
-  block (logic, and each step's type, platforms and config) without `clean_regex`
-  and `clean_before`, plus a version number of the detection engine itself.
-  Changing those two, a description or a severity does not change what is
+  block (logic, and each step's type, platforms and config) without `clean_regex`,
+  `clean_before` and `clean_unless`, plus a version number of the detection engine
+  itself. Changing those three, a description or a severity does not change what is
   detected, so it does not change the revision.
 - **Context**: `agent:<host id>;uid:<effective user>;env:<fingerprint>`. The
   fingerprint is the first 16 hex digits of a SHA-256 over a fixed prefix, the
@@ -120,21 +131,36 @@ config:
   regex: "(?i)^\\s*PermitRootLogin[\\s=]+\"?(yes|without-password|prohibit-password)"
   clean_regex: "(?i)^\\s*PermitRootLogin[\\s=]+\"?no\"?\\s*$"
   clean_before: "(?i)^\\s*Match\\s"
+  clean_unless: "(?i)^\\s*Include\\s"
 ```
 
-`clean_before` is optional and only for `file_content`: `clean_regex` is tried
-only on the lines above the first line that matches it. Without it, the example
-would accept a `PermitRootLogin no` that applies to one user in a `Match` block.
-Both follow the step's `multiline` setting like `regex` does; `regex` always sees
-the whole file.
+Two more fields are optional and only for `file_content`. They can only take a
+clean result away:
+
+- `clean_before`: `clean_regex` is tried only on the lines above the first line
+  that matches it. Without it, the example would accept a `PermitRootLogin no`
+  that applies to one user in a `Match` block.
+- `clean_unless`: the step is not clean if this matches anywhere in the file, also
+  below `clean_before`. In the example, an included file could set the option
+  first, and the check does not read it.
+
+A `clean_` field that is set but empty, not text or not a valid expression makes
+the step not clean. All three follow the step's `multiline` setting like `regex`
+does, and `clean_unless` is also tried on every single line. `regex` always sees the
+whole file.
+
+The shipped SSH templates use `clean_unless` for files that contain `Include` or
+`Match`. On such a system their findings stay active after a fix.
 
 A step is clean only when `clean_regex` is set and matches, `regex` does not
-match, and:
+match, no other `clean_` field prevents it, and:
 
-- `file_content`: the path is a regular, non-empty file that was read completely;
-- `version_cmd`: the program ended by itself with the expected exit code (the
-  declared one, or 0), wrote nothing to stderr, and `clean_regex` matches its
-  stdout.
+- `file_content`: the path is absolute and names a regular, non-empty file that
+  was read completely;
+- `version_cmd`: the command is an absolute path, because otherwise `PATH` or the
+  working directory picks the program; it ended by itself with the expected exit
+  code (the declared one, or 0), wrote nothing to stderr, and `clean_regex`
+  matches its stdout.
 
 `file_search` and `file_hash` steps are never clean in version 1. A search can
 finish without having looked where the file is now, and a changed hash can be
@@ -144,6 +170,9 @@ A template is clean when it did not match, at least one step applies to this
 system, and **every** applicable step is clean, whatever its logic.
 
 ### Nmap scripts
+
+The first rollout has no scanner coverage, so every Nmap finding stays active. The
+rules below apply if a scanner sends it later.
 
 Nmap prints nothing both when a script finds nothing and when it fails, and the
 scanner silently runs again without scripts when Nmap fails. So script results
@@ -191,24 +220,53 @@ active while any of them still stands.** An assertion holds:
 | `standing` | Whether the check still says the finding is there. |
 | `detected_at` | When it last said so. |
 | `clear_after` | Only a clean run that **started** after this moment counts. |
+| `clock_offset` | The server's time minus `sent_at` of the report that set `clear_after`. Absent if `clear_after` is a time of the server. |
 
 **Coverage is accepted** when it is valid and `sent_at` is within five minutes of
 the server's clock, in either direction. Otherwise the report is stored as if it
 had no coverage.
 
+**Two clocks.** The clock offset shows whether two reports used the same clock. If
+their offsets differ by at most five seconds, their times are compared directly.
+If not, the clock was moved, there are two reporters, or a delivery was slow. Two
+accepted clocks can be ten minutes apart, so then one time counts as later than
+another only if it is more than ten minutes later.
+
+For example, a clock four minutes fast says 9 when it is 5, and one four minutes
+slow says 6 when it is 10. A clean run started at "9" does not clear a finding
+from "6", whichever report arrives first.
+
 **A finding** makes its check's assertion stand, and the observation `active`.
-With accepted coverage, `detected_at` and `clear_after` become `completed_at`.
-Without it, `detected_at` is the server's time and `clear_after` is five minutes
-later, because two clocks will be compared. `clear_after` never moves back. If
-the observation was resolved it is reopened: `first_seen` and `resolved_at` stay
-and `reopened_at` is set.
+With accepted coverage, `detected_at` and `clear_after` become `completed_at`, and
+the clock offset is stored. Without it, `detected_at` is the server's time and
+`clear_after` is five minutes later, without an offset. The same `clear_after` is
+used when `completed_at` is not later than the old one by the rule for two clocks:
+everything received so far happened before now. If the observation was resolved it
+is reopened: `first_seen` and `resolved_at` stay and `reopened_at` is set.
 
-A finding is ignored only with accepted coverage, and only when it is
+A finding is ignored only with accepted coverage, and only when its check already
+has an assertion in the same context and one of these is true:
 
-- not newer than the same check's standing assertion (a retry, or a late older
-  report), or
-- more than ten minutes older than the `clear_after` of a check that no longer
-  stands. Two accepted clocks can be ten minutes apart.
+- It has the same revision and exactly the stored `detected_at`: a retry, also one
+  that arrives after the resolution.
+- The assertion stands, the clock is the same, and the finding is not newer than
+  `detected_at`: a late older report.
+- The assertion was cleared, the clock and the revision are the same, and the
+  finding is older than `clear_after`: a late report. The clean run started after
+  it, by the same clock.
+- The finding is more than ten minutes older than `detected_at`, or than
+  `clear_after` if the assertion was cleared by the same revision. A cleared
+  assertion never suppresses a detection from another revision.
+
+Different revisions detected at the same instant leave an unattributed assertion.
+
+In every other case the finding counts. A late report from another clock may then
+reopen a finding until a later clean run, but a new detection is not taken for an
+old one.
+
+A retry must therefore keep `completed_at` and every `metadata.check` and set only
+`sent_at` again. A report without accepted coverage has no time that can be
+compared, so its retry counts as a new detection and reopens a resolved finding.
 
 A detection must never be lost because a clock moved. If the assertion's
 `detected_at` or `clear_after` is more than five minutes ahead of the server's
@@ -216,14 +274,24 @@ clock, a clock was wrong when it was written. The finding is then never ignored
 and is stored by the rule for reports without coverage, which may in this one
 case move `clear_after` back.
 
+**A check that reports a finding is not clean.** Before anything is cleared, the
+store drops every clean check whose ID is named by a finding of the same report,
+whatever finding ID, revision or context that finding has, and even if the finding
+itself is ignored. The ports must be equal, or one of the two must be the host
+itself. The ID is taken from `metadata.check.id`, `metadata.template_id` and
+`metadata.script`, also if the rest of `metadata.check` is not valid. So a check
+that now reports `V2` never clears the `V1` it reported before.
+
 **A clean check** clears an assertion when all of these are true:
 
 - the observation belongs to the same host, resource scope and source name as the
   report;
 - endpoint, check ID, context and revision are equal;
-- `started_at` is later than both `detected_at` and `clear_after`.
+- `started_at` is later than `detected_at`, and later than `clear_after` by the
+  rule for two clocks.
 
-The assertion then stops standing and its `clear_after` becomes `started_at`. A
+The assertion then stops standing, its `clear_after` becomes `started_at`, and the
+clock offset of the clean report is stored. A
 later clean run moves it forward again. When a clean check of this report met all
 of these for an assertion of the observation, standing or not, and no entry
 stands any more, an `active` observation becomes `resolved` and `resolved_at` is
@@ -241,10 +309,12 @@ Observations stored before this contract, and those from reporters that send no
 | Finding | Entry |
 |---|---|
 | has `metadata.template_id`, and the report names its host ID | legacy: `template:<id>`, context `agent:<host id>` |
-| `metadata.script` is `smb2-security-mode` and the source is `nmap` | legacy: `nse:smb2-security-mode`, no context |
 | anything else, or no snapshot | unattributed: nothing ever clears it automatically |
 
-The migration writes legacy entries for the existing rows of the first two kinds,
+Old SMB signing findings are unattributed too: they do not say whether the script
+talked to port 445 or 139, so no clean check is known to be about the same port.
+
+The migration writes legacy entries for the existing rows of the first kind,
 with the host's current host ID. They stand, with the row's `last_seen` (or the
 time of the migration) as `detected_at` and five minutes later as `clear_after`.
 Every other row without `check_state` gets an unattributed entry, dated the same
@@ -252,10 +322,16 @@ way, before it is first changed. A new finding never removes the legacy or
 unattributed entry that is already there.
 
 Several templates can share one finding ID, and such a row kept only the last one.
-So one clean template is not enough. A legacy entry is cleared when its check is
-in `clean_checks` for the same endpoint, the time rule holds, `legacy.agent_id`
-is the host ID in its context (or both are absent), and the finding ID is in
-`legacy.findings`.
+So one clean template is not enough. A legacy entry is cleared only when all of
+these are true:
+
+- its check is in `clean_checks` for the same endpoint, and the time rule holds;
+- `legacy.agent_id` is there, and is the host ID in the entry's context;
+- the report's own host ID (`host.hid`) is the same;
+- the context of that clean check starts with `agent:<legacy.agent_id>;`;
+- the finding ID is in `legacy.findings`.
+
+If the agent IDs disagree anywhere, the entry stays.
 
 A reporter may list a finding ID there only if every check it has that can report
 that ID was clean, found it, or has no step for this system. An old row does not
@@ -268,9 +344,6 @@ every template. So for the agent all of these must hold too:
   and every template file loaded;
 - the server's last manifest, stored as received, is not empty, has exactly as
   many entries as its own total says, and each of its templates was run.
-
-For the scanner the list is `smb2-security-mode` when that check is clean,
-because no other check reports it.
 
 `check_state` also records the `last_seen` it belongs to, cut to whole
 microseconds in both places. If a row's `last_seen` is different, something that
@@ -287,7 +360,7 @@ does not know this contract has written it, and an unattributed entry is added.
 | Sizes | At most 5000 clean checks and 5000 legacy findings. |
 | Times | RFC 3339 with an offset, compared in microseconds. `started_at` ≤ `completed_at` ≤ `sent_at`. |
 | Equal times | A clean run must start strictly later. |
-| A check that is both clean and in a finding | The finding wins, because the run started before it ended. |
+| A check that is both clean and in a finding | The finding wins. The clean check is dropped for every finding ID. |
 | Entries per observation | At most 32. The oldest entry that does not stand makes room. If all stand, the new one is stored as the unattributed entry, of which there is at most one, outside the 32, and which is never removed. |
 | Unknown fields | Ignored. An unknown `version` makes the coverage unusable. |
 
@@ -324,9 +397,9 @@ stored as they always have been, with one exception: they no longer change a
 ## What can still go wrong
 
 - "Resolved" means the check found the safe state it looks for. It does not mean
-  the host is safe. The SSH templates read `/etc/ssh/sshd_config` only and do not
-  follow `Include`, so a file in `sshd_config.d` can still allow what the main file
-  forbids. They are as blind when they look for a problem.
+  the host is safe. The SSH templates read `/etc/ssh/sshd_config` only. They call
+  nothing clean if it has an `Include`, but they do not find a problem in an
+  included file either, and options given to `sshd` on its command line are not seen.
 - The store trusts the reporter. Anyone holding a service API key can already
   write findings for any source, and can now claim coverage for it.
 - A Sirius host is an IP address. If the address moves to another machine, a clean
@@ -337,16 +410,24 @@ stored as they always have been, with one exception: they no longer change a
   status message. If two machines with agents shared one address, the clean result
   of one can clear the other's old finding. If a template that also found the
   problem has been deleted since, nobody re-tests it.
-- If a reporter's clock is moved back by less than five minutes between two runs
-  and their reports also arrive in the wrong order, the clean one can win.
+- Clock offsets include the time of the delivery. If a slow delivery hides the
+  difference between two clocks, their times are compared directly. Delay can
+  also mask a reporter more than five minutes fast and defeat the safety margin
+  on older rows. Keep reporter clocks synchronized and requests short.
+- If a clock is moved by at most five seconds between two runs, a detection and a
+  clean run within those seconds can be put in the wrong order. The next run
+  reports the problem again.
 - A template author who writes a wrong `clean_regex` is believed.
 
 ## Known gaps, all on the safe side
 
 These findings stay active although the cause may be gone:
 
-- Scribe findings, and all Nmap findings except SMB signing;
+- Scribe findings and, in the first rollout, all Nmap findings;
+- SSH findings on systems whose `sshd_config` has an `Include` or a `Match`;
 - templates without `clean_regex`, and those that search files or compare hashes;
+- `version_cmd` templates whose command is not an absolute path;
+- everything while only selected templates are run;
 - findings from before the upgrade, unless their templates only read fixed files;
 - the setting, file or program was removed instead of being set to the safe value;
 - the check was deleted, or changed what it detects, before it ran clean;
