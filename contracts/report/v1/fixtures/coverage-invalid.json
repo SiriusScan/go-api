@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "started_at": "2026-12-24T10:00:00Z",
+  "completed_at": "2026-12-24T10:00:12Z",
+  "sent_at": "2026-12-24T10:00:14Z",
+  "clean_checks": [
+    { "id": "template:SSH-001", "revision": "1.0.0", "context": "agent:web-01", "port": 0, "protocol": "tcp" }
+  ]
+}

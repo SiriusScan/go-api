@@ -18,13 +18,15 @@ type ScanSource struct {
 
 // SourceAttribution contains source and temporal information for any finding
 type SourceAttribution struct {
-	Source        string    `json:"source"`
-	SourceVersion string    `json:"source_version"`
-	FirstSeen     time.Time `json:"first_seen"`
-	LastSeen      time.Time `json:"last_seen"`
-	Status        string    `json:"status"`
-	Confidence    float64   `json:"confidence"`
-	Notes         string    `json:"notes,omitempty"`
+	Source        string     `json:"source"`
+	SourceVersion string     `json:"source_version"`
+	FirstSeen     time.Time  `json:"first_seen"`
+	LastSeen      time.Time  `json:"last_seen"`
+	Status        string     `json:"status"`
+	ResolvedAt    *time.Time `json:"resolved_at,omitempty"` // Set for vulnerabilities only
+	ReopenedAt    *time.Time `json:"reopened_at,omitempty"` // Set for vulnerabilities only
+	Confidence    float64    `json:"confidence"`
+	Notes         string     `json:"notes,omitempty"`
 }
 
 // HostWithSources represents a host with source-attributed data

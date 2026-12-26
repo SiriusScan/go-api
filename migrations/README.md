@@ -79,3 +79,7 @@ Migration 009 preserves full findings per host/source. See [009_host_vulnerabili
 ## Accepted report history
 
 Migration 012 adds an ordered index for the live host journal. See [012_scan_history_journal.md](012_scan_history_journal.md) for rollout and PostgreSQL acceptance checks.
+
+## Finding resolution
+
+Migration 014 adds the columns that resolve and reopen findings. See [014_finding_resolution.md](014_finding_resolution.md) for the backfill, rollout and way back.

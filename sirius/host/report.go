@@ -28,6 +28,16 @@ type Report struct {
 	SystemFingerprint map[string]interface{}
 	AgentMetadata     map[string]interface{}
 	Catalog           []sirius.Vulnerability
+	// Coverage says which checks came back clean, see docs/finding-resolution.md.
+	// It is raw so that a mistake in it cannot lose the report.
+	Coverage json.RawMessage
+}
+
+// ReportResult says what a stored report did to its observations.
+type ReportResult struct {
+	Coverage CoverageResult
+	Resolved int
+	Reopened int
 }
 
 // ValidateReport validates every finding and JSON document before persistence.
@@ -53,6 +63,7 @@ func ValidateReport(report Report) error {
 			return fmt.Errorf("%w: catalog entry %q has no report finding", ErrInvalidReport, entry.VID)
 		}
 	}
+	report.Coverage = nil // Bad coverage is ignored later, not an error.
 	// This catches unsupported metadata, non-finite numbers and cyclic maps,
 	// including enhanced JSONB data supplied by direct SDK callers.
 	if _, err := json.Marshal(report); err != nil {
@@ -64,38 +75,53 @@ func ValidateReport(report Report) error {
 // AddReport commits host, JSONB, shared identities, observations and scan history
 // together. Any validation, statement or commit failure leaves no partial report.
 func AddReport(report Report) error {
+	_, err := AddReportWithResult(report)
+	return err
+}
+
+// AddReportWithResult is AddReport and says what happened to the findings.
+func AddReportWithResult(report Report) (ReportResult, error) {
 	// Validate before even initializing the default database connection.
 	if err := ValidateReport(report); err != nil {
-		return err
+		return ReportResult{}, err
 	}
-	return NewHostRepository().addReport(report)
+	return AddReportScopedWithResult(scope.Global(), report)
 }
 
 // AddReportScoped persists a report under a scope authorized by the caller.
 func AddReportScoped(resourceScope scope.ResourceScope, report Report) error {
-	return NewHostRepository().addReportScoped(resourceScope, report)
+	_, err := AddReportScopedWithResult(resourceScope, report)
+	return err
 }
 
-func (r *HostRepository) addReport(report Report) error {
-	return r.addReportScoped(scope.Global(), report)
+// AddReportScopedWithResult is AddReportScoped and says what happened to the findings.
+func AddReportScopedWithResult(resourceScope scope.ResourceScope, report Report) (ReportResult, error) {
+	return NewHostRepository().addReportWithResult(resourceScope, report)
 }
 
-func (r *HostRepository) addReportScoped(resourceScope scope.ResourceScope, report Report) error {
+func (r *HostRepository) addReportWithResult(resourceScope scope.ResourceScope, report Report) (ReportResult, error) {
 	if err := ValidateReport(report); err != nil {
-		return err
+		return ReportResult{}, err
 	}
 	if r.db == nil {
-		return fmt.Errorf("database connection not available")
+		return ReportResult{}, fmt.Errorf("database connection not available")
 	}
 	if strings.TrimSpace(report.Source.Name) == "" {
 		report.Source.Name = "unknown"
 	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	var result ReportResult
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		repo := &HostRepository{db: tx}
 		// The legacy host lookup has no unique IP constraint. Serialize report
 		// writers for one host, including retries, without changing that schema.
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "sirius-report-host:"+report.Host.IP).Error; err != nil {
 			return err
+		}
+		// Timestamp in serialization order, including reports without coverage.
+		received := reportContext{now: storedTime(serverClock()), hid: report.Host.HID}
+		received.coverage, result.Coverage = acceptCoverage(report.Coverage, received.now)
+		if received.coverage != nil {
+			received.coverage.CleanChecks = uncontradicted(received.coverage.CleanChecks, report.Host.Vulnerabilities)
 		}
 		// Acquire shared catalog locks in a stable order so overlapping reports
 		// cannot deadlock just because they list their findings in reverse order.
@@ -158,9 +184,16 @@ func (r *HostRepository) addReportScoped(resourceScope scope.ResourceScope, repo
 			}
 		}
 		for _, finding := range report.Host.Vulnerabilities {
-			if err := repo.upsertHostVulnerability(hostID, finding, report.Source, resourceScope.IsGlobal()); err != nil {
+			reopened, err := repo.upsertHostVulnerability(hostID, finding, report.Source, resourceScope.IsGlobal(), received)
+			if err != nil {
 				return fmt.Errorf("upsert report finding %s: %w", finding.VID, err)
 			}
+			if reopened {
+				result.Reopened++
+			}
+		}
+		if result.Resolved, err = repo.resolveClean(hostID, report.Source, received); err != nil {
+			return err
 		}
 		for _, entry := range report.Catalog {
 			if !resourceScope.IsGlobal() {
@@ -184,4 +217,8 @@ func (r *HostRepository) addReportScoped(resourceScope scope.ResourceScope, repo
 		}
 		return nil
 	})
+	if err != nil {
+		return ReportResult{}, err
+	}
+	return result, nil
 }

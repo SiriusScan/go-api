@@ -2,7 +2,15 @@
 
 `host.AddReport(host.Report{...})` saves a single report as one PostgreSQL
 transaction. `AddHost`, `AddHostWithSource`, and `AddHostWithSourceAndJSONB` delegate
-to the same path. No database migration is required by this change.
+to the same path. `AddReportWithResult` also returns what happened to the findings.
+
+Migration 014 is required: without its columns every report with a finding fails.
+Apply it before or together with this version. See
+[its notes](../migrations/014_finding_resolution.md).
+
+A report can say which checks came back clean, and only that resolves a finding.
+A finding that is merely missing stays as it is. The rules are in the
+[finding resolution contract](finding-resolution.md).
 
 The transaction includes:
 
@@ -27,7 +35,8 @@ order-dependent deadlocks between overlapping reports. These locks coordinate
 this ingestion path; unrelated legacy writers that bypass it are not covered.
 
 Repeated successful reports update existing observations and retain first-seen
-values. Each accepted report creates a new history event. This is not an
+values. With accepted coverage, a retry of the last stored finding changes nothing.
+Each accepted report creates a new history event. This is not an
 exactly-once request API: a client retry after a lost commit acknowledgment can
 create another history event, but not another identity/observation.
 
